@@ -44,13 +44,21 @@ class Nip05RecordServiceNormalisationTest {
     @Mock
     private DomainRepository domainRepository;
 
+    @Mock
+    private xyz.tcheeric.bottin.persistence.repository.Nip05RecordHistoryRepository historyRepository;
+
+    @Mock
+    private xyz.tcheeric.bottin.persistence.repository.RetiredHandleRepository retiredHandleRepository;
+
     private Nip05RecordService service;
     private DomainEntity domain;
 
     @BeforeEach
     void setUp() {
         service = new Nip05RecordService(recordRepository, domainRepository, new ObjectMapper(),
-                new Nip05RecordProperties());
+                new Nip05RecordProperties(), historyRepository, retiredHandleRepository,
+                new xyz.tcheeric.bottin.service.handle.HandleProofProperties(),
+                new xyz.tcheeric.bottin.service.handle.HandoverProperties());
         domain = DomainEntity.builder().id(1L).name("example.com").verified(true).build();
     }
 

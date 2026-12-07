@@ -17,7 +17,9 @@ class Nip05RecordServiceMergeTest {
     private Nip05RecordService serviceWithDefault(List<String> defaults) {
         Nip05RecordProperties props = new Nip05RecordProperties();
         props.setDefaultRelays(defaults);
-        return new Nip05RecordService(null, null, new ObjectMapper(), props);
+        return new Nip05RecordService(null, null, new ObjectMapper(), props, null, null,
+                new xyz.tcheeric.bottin.service.handle.HandleProofProperties(),
+                new xyz.tcheeric.bottin.service.handle.HandoverProperties());
     }
 
     @Test
