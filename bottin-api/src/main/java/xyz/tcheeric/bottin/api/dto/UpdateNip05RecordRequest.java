@@ -6,6 +6,9 @@ import lombok.Builder;
 import lombok.Value;
 import lombok.extern.jackson.Jacksonized;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 
 /**
@@ -23,4 +26,19 @@ public class UpdateNip05RecordRequest {
     List<@Pattern(regexp = "^wss?://.*", message = "Each relay must be a valid WebSocket URL") String> relays;
 
     Boolean enabled;
+
+    /**
+     * Optional claim by the record's key (after any handover in this request). Attaches a claim
+     * to a grandfathered handle (item 16).
+     */
+    @JsonProperty("handle_claim")
+    @JsonAlias("handleClaim")
+    JsonNode handleClaim;
+
+    /**
+     * Handover chain from the stored key to {@code pubkey}, oldest first. Required to change the
+     * key when {@code bottin.records.signature-mode=enforce} (item 16).
+     */
+    @JsonProperty("handover")
+    List<JsonNode> handover;
 }

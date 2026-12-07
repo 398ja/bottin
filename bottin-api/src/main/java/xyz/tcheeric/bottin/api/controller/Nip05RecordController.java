@@ -148,7 +148,8 @@ public class Nip05RecordController {
                 request.getUsername(),
                 request.getDomain(),
                 request.getPubkey(),
-                request.getRelays()
+                request.getRelays(),
+                request.getHandleClaim()
         );
 
         Nip05RecordResponse response = Nip05RecordResponse.from(created);
@@ -174,7 +175,9 @@ public class Nip05RecordController {
                 id,
                 request.getPubkey(),
                 request.getRelays(),
-                request.getEnabled()
+                request.getEnabled(),
+                request.getHandleClaim(),
+                request.getHandover()
         );
 
         return ResponseEntity.ok(Nip05RecordResponse.from(updated));
@@ -187,11 +190,14 @@ public class Nip05RecordController {
             @ApiResponse(responseCode = "404", description = "Record not found")
     })
     public ResponseEntity<Void> deleteRecord(
-            @Parameter(description = "Record ID") @PathVariable Long id) {
+            @Parameter(description = "Record ID") @PathVariable Long id,
+            @Parameter(description = "Optional {\"release\": <kind-30078 release signed by the current key>}, "
+                    + "required under bottin.records.signature-mode=enforce")
+            @RequestBody(required = false) com.fasterxml.jackson.databind.JsonNode body) {
 
         log.debug("api_record_delete id={}", id);
 
-        nip05RecordService.delete(id);
+        nip05RecordService.delete(id, body == null ? null : body.get("release"));
         return ResponseEntity.noContent().build();
     }
 
