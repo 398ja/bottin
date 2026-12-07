@@ -8,6 +8,9 @@ import lombok.Value;
 import lombok.extern.jackson.Jacksonized;
 import xyz.tcheeric.bottin.core.nip05.HandleNormalizer;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 
 /**
@@ -36,6 +39,15 @@ public class CreateNip05RecordRequest {
     String pubkey;
 
     List<@Pattern(regexp = "^wss?://.*", message = "Each relay must be a valid WebSocket URL") String> relays;
+
+    /**
+     * Optional kind-30078 claim signed by {@code pubkey} that names this handle (Custody Phase 3,
+     * item 16). Required when {@code bottin.records.signature-mode=enforce}. Callers forward it
+     * unchanged from the wallet.
+     */
+    @JsonProperty("handle_claim")
+    @JsonAlias("handleClaim")
+    JsonNode handleClaim;
 
     /**
      * Lombok fills in the rest of the builder; these two setters normalise on the way in, on
