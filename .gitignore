@@ -48,7 +48,6 @@ logs/
 # Project planning (local only)
 /project/
 /AGENTS.md
-/CLAUDE.md
 /.claude/
 
 # Local tooling / test artifacts
