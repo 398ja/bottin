@@ -141,6 +141,11 @@ public class Nip05RecordService {
         }
 
         if (nip05RecordRepository.existsByUsernameAndDomain(normalizedUsername, domainEntity)) {
+            Optional<Nip05RecordData> attached = attachClaimToGrandfathered(normalizedUsername, normalizedDomain,
+                    domainEntity, pubkey, handleClaim);
+            if (attached.isPresent()) {
+                return attached.get();
+            }
             throw new Nip05RecordExistsException(normalizedUsername + "@" + normalizedDomain);
         }
 
@@ -338,6 +343,38 @@ public class Nip05RecordService {
                 .findByDomainNameAndUsernameContaining(HandleNormalizer.normalizeDomain(domain),
                         HandleNormalizer.normalizeHandle(username), pageable)
                 .map(Nip05RecordEntity::toNip05RecordData);
+    }
+
+    /**
+     * Item 16 backfill: a create for a handle that already exists, by the record's own key, carrying
+     * a valid claim, attaches that claim to a record that has none (a grandfathered handle whose
+     * owner signed on their next login). Anything else is still a conflict.
+     */
+    private Optional<Nip05RecordData> attachClaimToGrandfathered(String username, String domain,
+                                                                DomainEntity domainEntity, String pubkey,
+                                                                JsonNode handleClaim) {
+        if (handleClaim == null || handleClaim.isNull() || pubkey == null) {
+            return Optional.empty();
+        }
+        Optional<Nip05RecordEntity> existing = nip05RecordRepository.findByUsernameAndDomain(username, domainEntity);
+        if (existing.isEmpty()) {
+            return Optional.empty();
+        }
+        Nip05RecordEntity entity = existing.get();
+        if (entity.getClaimEvent() != null || !entity.getPubkey().equalsIgnoreCase(pubkey)) {
+            return Optional.empty();
+        }
+        String handle = username + "@" + domain;
+        HandleProofVerifier.Verdict verdict = verifier().checkClaim(handleClaim, handle, entity.getPubkey(),
+                clock.instant());
+        if (!verdict.ok()) {
+            return Optional.empty();
+        }
+        entity.setClaimEvent(verdict.events().get(0).toJson());
+        entity = nip05RecordRepository.save(entity);
+        appendHistory(entity.getId(), handle, "claim", verdict.events());
+        log.info("nip05_record_claim_attached id={} nip05={}", entity.getId(), handle);
+        return Optional.of(entity.toNip05RecordData());
     }
 
     /** The public proof for a handle: what {@code /.well-known/imani-handle.json} serves. */

@@ -292,4 +292,29 @@ class Nip05RecordServiceProofTest {
         assertThat(all).doesNotContain(alice.pubkey).doesNotContain(mallory.pubkey)
                 .doesNotContain(claim.get("sig").asText()).doesNotContain(badClaim.get("sig").asText());
     }
+
+    // Backfill: the owner of a grandfathered handle re-sends the create with a claim by the same key.
+    @Test
+    void createAttachesClaimToGrandfatheredHandleOfTheSameKey() {
+        Nip05RecordEntity existing = Nip05RecordEntity.builder().id(7L).domain(domain).username("alice")
+                .pubkey(alice.pubkey).enabled(true).build();
+        when(recordRepository.existsByUsernameAndDomain("alice", domain)).thenReturn(true);
+        when(recordRepository.findByUsernameAndDomain("alice", domain)).thenReturn(Optional.of(existing));
+
+        service.create("alice", "example.com", alice.pubkey, List.of(), alice.claim(HANDLE, T, null));
+
+        assertThat(existing.getClaimEvent()).isNotNull();
+    }
+
+    @Test
+    void createForExistingHandleByAnotherKeyIsStillAConflict() {
+        Nip05RecordEntity existing = Nip05RecordEntity.builder().id(7L).domain(domain).username("alice")
+                .pubkey(alice.pubkey).enabled(true).build();
+        when(recordRepository.existsByUsernameAndDomain("alice", domain)).thenReturn(true);
+        when(recordRepository.findByUsernameAndDomain("alice", domain)).thenReturn(Optional.of(existing));
+
+        assertThatThrownBy(() -> service.create("alice", "example.com", mallory.pubkey, List.of(),
+                mallory.claim(HANDLE, T, null))).isInstanceOf(Nip05RecordExistsException.class);
+        assertThat(existing.getClaimEvent()).isNull();
+    }
 }
