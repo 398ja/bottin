@@ -42,6 +42,13 @@
             <artifactId>jackson-databind</artifactId>
         </dependency>
 
+        <!-- Item 16: BIP-340 verification of handle proofs, the primitive nap-java's
+             Nip98Validator uses. Version from the parent, as for bottin-admin-ui. -->
+        <dependency>
+            <groupId>xyz.tcheeric</groupId>
+            <artifactId>nostr-java-core</artifactId>
+        </dependency>
+
         <!-- Lombok -->
         <dependency>
             <groupId>org.projectlombok</groupId>

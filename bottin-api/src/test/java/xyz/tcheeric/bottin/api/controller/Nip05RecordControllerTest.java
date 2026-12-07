@@ -132,7 +132,7 @@ class Nip05RecordControllerTest {
                 .build();
 
         Nip05RecordData created = createTestRecord(1L, "alice", "example.com");
-        when(nip05RecordService.create(eq("alice"), eq("example.com"), eq(TEST_PUBKEY), any()))
+        when(nip05RecordService.create(eq("alice"), eq("example.com"), eq(TEST_PUBKEY), any(), any()))
                 .thenReturn(created);
 
         // Act & Assert
@@ -180,7 +180,7 @@ class Nip05RecordControllerTest {
                 .pubkey(TEST_PUBKEY)
                 .build();
 
-        when(nip05RecordService.create(eq("alice"), eq("example.com"), eq(TEST_PUBKEY), any()))
+        when(nip05RecordService.create(eq("alice"), eq("example.com"), eq(TEST_PUBKEY), any(), any()))
                 .thenThrow(new Nip05RecordExistsException("alice@example.com"));
 
         // Act & Assert
@@ -200,7 +200,7 @@ class Nip05RecordControllerTest {
     @WithMockUser(roles = "API")
     void shouldCreateRecordWithCanonicalHandleWhenHandleIsPaddedOrMixedCase(String raw) throws Exception {
         // Arrange: the service only answers for the canonical handle
-        when(nip05RecordService.create(eq("alice"), eq("example.com"), eq(TEST_PUBKEY), any()))
+        when(nip05RecordService.create(eq("alice"), eq("example.com"), eq(TEST_PUBKEY), any(), any()))
                 .thenReturn(createTestRecord(1L, "alice", "example.com"));
 
         // Act & Assert
@@ -229,7 +229,7 @@ class Nip05RecordControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode", is("VALIDATION_ERROR")));
 
-        verify(nip05RecordService, never()).create(any(), any(), any(), any());
+        verify(nip05RecordService, never()).create(any(), any(), any(), any(), any());
     }
 
     /**
@@ -240,7 +240,7 @@ class Nip05RecordControllerTest {
     @WithMockUser(roles = "API")
     void shouldReturn409WhenExistingHandleIsClaimedPaddedAndMixedCase() throws Exception {
         // Arrange
-        when(nip05RecordService.create(eq("alice"), eq("example.com"), eq(TEST_PUBKEY), any()))
+        when(nip05RecordService.create(eq("alice"), eq("example.com"), eq(TEST_PUBKEY), any(), any()))
                 .thenThrow(new Nip05RecordExistsException("alice@example.com"));
 
         // Act & Assert
@@ -340,7 +340,7 @@ class Nip05RecordControllerTest {
 
         Nip05RecordData updated = createTestRecord(1L, "alice", "example.com")
                 .withEnabled(false);
-        when(nip05RecordService.update(eq(1L), any(), any(), eq(false)))
+        when(nip05RecordService.update(eq(1L), any(), any(), eq(false), any(), any()))
                 .thenReturn(updated);
 
         // Act & Assert
@@ -359,7 +359,7 @@ class Nip05RecordControllerTest {
     @WithMockUser(roles = "API")
     void shouldDeleteRecordSuccessfully() throws Exception {
         // Arrange
-        doNothing().when(nip05RecordService).delete(1L);
+        doNothing().when(nip05RecordService).delete(eq(1L), any());
 
         // Act & Assert
         mockMvc.perform(delete(API_BASE + "/1")
@@ -375,7 +375,7 @@ class Nip05RecordControllerTest {
     void shouldReturn404WhenDeletingNonExistentRecord() throws Exception {
         // Arrange
         doThrow(new Nip05RecordNotFoundException(999L))
-                .when(nip05RecordService).delete(999L);
+                .when(nip05RecordService).delete(eq(999L), any());
 
         // Act & Assert
         mockMvc.perform(delete(API_BASE + "/999")
@@ -423,5 +423,56 @@ class Nip05RecordControllerTest {
                 .createdAt(Instant.now())
                 .updatedAt(Instant.now())
                 .build();
+    }
+
+    /** Item 16: a handle_claim in the body reaches the service unchanged. */
+    @Test
+    @WithMockUser(roles = "API")
+    void shouldForwardHandleClaimToService() throws Exception {
+        when(nip05RecordService.create(eq("alice"), eq("example.com"), eq(TEST_PUBKEY), any(), any()))
+                .thenReturn(createTestRecord(1L, "alice", "example.com"));
+        String body = "{\"username\":\"alice\",\"domain\":\"example.com\",\"pubkey\":\"" + TEST_PUBKEY
+                + "\",\"handle_claim\":{\"id\":\"ab\",\"kind\":30078,\"sig\":\"cd\"}}";
+
+        mockMvc.perform(post(API_BASE).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated());
+
+        org.mockito.ArgumentCaptor<com.fasterxml.jackson.databind.JsonNode> claim =
+                org.mockito.ArgumentCaptor.forClass(com.fasterxml.jackson.databind.JsonNode.class);
+        verify(nip05RecordService).create(eq("alice"), eq("example.com"), eq(TEST_PUBKEY), any(), claim.capture());
+        org.assertj.core.api.Assertions.assertThat(claim.getValue().get("sig").asText()).isEqualTo("cd");
+    }
+
+    /** Item 16: a handover chain in a PUT reaches the service in order. */
+    @Test
+    @WithMockUser(roles = "API")
+    void shouldForwardHandoverChainToService() throws Exception {
+        when(nip05RecordService.update(eq(1L), any(), any(), any(), any(), any()))
+                .thenReturn(createTestRecord(1L, "alice", "example.com"));
+        String body = "{\"pubkey\":\"" + TEST_PUBKEY + "\",\"handover\":[{\"id\":\"a\"},{\"id\":\"b\"}]}";
+
+        mockMvc.perform(put(API_BASE + "/1").with(csrf()).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk());
+
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<List<com.fasterxml.jackson.databind.JsonNode>> chain =
+                org.mockito.ArgumentCaptor.forClass(List.class);
+        verify(nip05RecordService).update(eq(1L), eq(TEST_PUBKEY), any(), any(), any(), chain.capture());
+        org.assertj.core.api.Assertions.assertThat(chain.getValue()).extracting(n -> n.get("id").asText())
+                .containsExactly("a", "b");
+    }
+
+    /** Item 16: a release in a DELETE body reaches the service. */
+    @Test
+    @WithMockUser(roles = "API")
+    void shouldForwardReleaseToService() throws Exception {
+        mockMvc.perform(delete(API_BASE + "/1").with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"release\":{\"id\":\"r\"}}"))
+                .andExpect(status().isNoContent());
+
+        org.mockito.ArgumentCaptor<com.fasterxml.jackson.databind.JsonNode> release =
+                org.mockito.ArgumentCaptor.forClass(com.fasterxml.jackson.databind.JsonNode.class);
+        verify(nip05RecordService).delete(eq(1L), release.capture());
+        org.assertj.core.api.Assertions.assertThat(release.getValue().get("id").asText()).isEqualTo("r");
     }
 }
