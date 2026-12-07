@@ -94,6 +94,14 @@ nap:
 # Bottin Configuration
 bottin:
   default-domain: ""
+  # Custody Phase 3, item 16 (K2): record writes need a proof signed by the key.
+  # off (default) -> log -> enforce. The admin UI shares the record service, so it
+  # follows the same mode: under enforce it can toggle a handle but not create,
+  # repoint or delete one without the key's signature.
+  records:
+    signature-mode: ${BOTTIN_RECORDS_SIGNATURE_MODE:off}
+  handover:
+    recovery-hold: ${BOTTIN_HANDOVER_RECOVERY_HOLD:72h}
 
   admin:
     # The public key of the administrator, as npub or hex. Not a secret — a

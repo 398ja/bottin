@@ -47,7 +47,14 @@ class Nip05RecordServiceNormalisationTest {
     private DomainRepository domainRepository;
 
     @Mock
+<<<<<<< HEAD
     private SettingsService settingsService;
+=======
+    private xyz.tcheeric.bottin.persistence.repository.Nip05RecordHistoryRepository historyRepository;
+
+    @Mock
+    private xyz.tcheeric.bottin.persistence.repository.RetiredHandleRepository retiredHandleRepository;
+>>>>>>> 22dccec (feat(records): signature-mode off|log|enforce for record writes (custody phase 3, item 16))
 
     private Nip05RecordService service;
     private DomainEntity domain;
@@ -55,8 +62,14 @@ class Nip05RecordServiceNormalisationTest {
     @BeforeEach
     void setUp() {
         service = new Nip05RecordService(recordRepository, domainRepository, new ObjectMapper(),
+<<<<<<< HEAD
                 new Nip05RecordProperties(), settingsService);
         lenient().when(settingsService.find()).thenReturn(SettingsData.builder().build());
+=======
+                new Nip05RecordProperties(), historyRepository, retiredHandleRepository,
+                new xyz.tcheeric.bottin.service.handle.HandleProofProperties(),
+                new xyz.tcheeric.bottin.service.handle.HandoverProperties());
+>>>>>>> 22dccec (feat(records): signature-mode off|log|enforce for record writes (custody phase 3, item 16))
         domain = DomainEntity.builder().id(1L).name("example.com").verified(true).build();
     }
 
