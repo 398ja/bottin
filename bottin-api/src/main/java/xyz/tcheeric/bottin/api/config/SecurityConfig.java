@@ -5,6 +5,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
@@ -45,6 +46,16 @@ public class SecurityConfig {
      */
     static final String API_USERNAME = "api";
 
+    /**
+     * The support console writes the NIP-65 relay set as this user, which holds
+     * that one write and nothing else, so the console never holds the admin
+     * credential (imani-support-agent#29).
+     */
+    static final String CONSOLE_USERNAME = "console";
+
+    @Value("${bottin.console.password:#{T(java.util.UUID).randomUUID().toString()}}")
+    private String consolePassword;
+
     @Value("${bottin.admin.username:admin}")
     private String adminUsername;
 
@@ -64,7 +75,7 @@ public class SecurityConfig {
         UserDetails admin = User.builder()
                 .username(adminUsername)
                 .password(passwordEncoder.encode(adminPassword))
-                .roles("ADMIN", "API")
+                .roles("ADMIN", "API", "RELAY_SET")
                 .build();
 
         UserDetails apiUser = User.builder()
@@ -73,7 +84,13 @@ public class SecurityConfig {
                 .roles("API")
                 .build();
 
-        return new InMemoryUserDetailsManager(admin, apiUser);
+        UserDetails consoleUser = User.builder()
+                .username(CONSOLE_USERNAME)
+                .password(passwordEncoder.encode(consolePassword))
+                .roles("RELAY_SET")
+                .build();
+
+        return new InMemoryUserDetailsManager(admin, apiUser, consoleUser);
     }
 
     /**
@@ -111,7 +128,8 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/api/v1/records/**").hasRole("API")
                         .requestMatchers("/api/v1/domains/**").hasRole("API")
-                        .requestMatchers("/api/v1/settings").hasRole("API")
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/settings/default-relays").hasRole("RELAY_SET")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/settings").hasAnyRole("API", "RELAY_SET")
                         .anyRequest().authenticated()
                 )
                 .httpBasic(Customizer.withDefaults())
