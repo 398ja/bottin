@@ -42,6 +42,7 @@ public class SettingsEntity {
     public static final long SINGLETON_ID = 1L;
 
     private static final String EMPTY_RELAYS_JSON = "[]";
+    private static final String EMPTY_MARKERS_JSON = "{}";
 
     @Id
     @Column(name = "id", nullable = false, updatable = false)
@@ -54,6 +55,21 @@ public class SettingsEntity {
     @Column(name = "default_relays_json", nullable = false, columnDefinition = "TEXT")
     @Builder.Default
     private String defaultRelaysJson = EMPTY_RELAYS_JSON;
+
+    /**
+     * NIP-65 markers keyed by URL, as JSON. A URL absent from the map is both
+     * read and write, so rows written before V6 keep their meaning.
+     */
+    @Column(name = "default_relay_markers_json", nullable = false, columnDefinition = "TEXT")
+    @Builder.Default
+    private String defaultRelayMarkersJson = EMPTY_MARKERS_JSON;
+
+    /**
+     * Incremented on every change to the default relay set or its markers, so
+     * a wallet can tell that the set it last published is stale.
+     */
+    @Column(name = "default_relays_version", nullable = false)
+    private long defaultRelaysVersion;
 
     @Column(name = "discovery_relays_json", nullable = false, columnDefinition = "TEXT")
     @Builder.Default
@@ -70,6 +86,9 @@ public class SettingsEntity {
     protected void onWrite() {
         if (defaultRelaysJson == null) {
             defaultRelaysJson = EMPTY_RELAYS_JSON;
+        }
+        if (defaultRelayMarkersJson == null) {
+            defaultRelayMarkersJson = EMPTY_MARKERS_JSON;
         }
         if (discoveryRelaysJson == null) {
             discoveryRelaysJson = EMPTY_RELAYS_JSON;
