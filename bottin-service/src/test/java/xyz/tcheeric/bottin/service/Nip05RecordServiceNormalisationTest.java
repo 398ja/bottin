@@ -2,6 +2,8 @@ package xyz.tcheeric.bottin.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
+import xyz.tcheeric.bottin.core.model.SettingsData;
+import static org.mockito.Mockito.lenient;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -44,13 +46,17 @@ class Nip05RecordServiceNormalisationTest {
     @Mock
     private DomainRepository domainRepository;
 
+    @Mock
+    private SettingsService settingsService;
+
     private Nip05RecordService service;
     private DomainEntity domain;
 
     @BeforeEach
     void setUp() {
         service = new Nip05RecordService(recordRepository, domainRepository, new ObjectMapper(),
-                new Nip05RecordProperties());
+                new Nip05RecordProperties(), settingsService);
+        lenient().when(settingsService.find()).thenReturn(SettingsData.builder().build());
         domain = DomainEntity.builder().id(1L).name("example.com").verified(true).build();
     }
 

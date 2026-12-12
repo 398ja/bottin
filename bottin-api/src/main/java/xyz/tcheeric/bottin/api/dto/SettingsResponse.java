@@ -3,6 +3,7 @@ package xyz.tcheeric.bottin.api.dto;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Builder;
 import lombok.Value;
+import xyz.tcheeric.bottin.core.model.DefaultRelay;
 import xyz.tcheeric.bottin.core.model.SettingsData;
 
 import java.util.List;
@@ -29,6 +30,13 @@ public class SettingsResponse {
             example = "[\"ws://relay-a:7777\", \"wss://relay-b.example\"]")
     List<String> defaultRelays;
 
+    @Schema(description = "The NIP-65 relay set managed in the support console: the default relays "
+            + "with their markers (READ, WRITE or BOTH)")
+    List<DefaultRelay> defaultRelaySet;
+
+    @Schema(description = "Version of the relay set, incremented on every change to it", example = "3")
+    long defaultRelaysVersion;
+
     @Schema(description = "Relays searched for the already-published profile of a key imported "
             + "from elsewhere",
             example = "[\"wss://relay.damus.io\", \"wss://nos.lol\"]")
@@ -38,6 +46,8 @@ public class SettingsResponse {
         return SettingsResponse.builder()
                 .blossomUrl(settings.getBlossomUrl())
                 .defaultRelays(settings.getDefaultRelays())
+                .defaultRelaySet(settings.defaultRelaySet())
+                .defaultRelaysVersion(settings.getDefaultRelaysVersion())
                 .discoveryRelays(settings.getDiscoveryRelays())
                 .build();
     }

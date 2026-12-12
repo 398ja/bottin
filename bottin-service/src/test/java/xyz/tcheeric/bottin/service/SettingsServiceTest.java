@@ -7,7 +7,11 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
+import xyz.tcheeric.bottin.core.exception.RelaySetVersionConflictException;
 import xyz.tcheeric.bottin.core.exception.SettingsNotFoundException;
+import xyz.tcheeric.bottin.core.model.DefaultRelay;
+import xyz.tcheeric.bottin.core.model.RelayMarker;
 import xyz.tcheeric.bottin.core.model.SettingsData;
 import xyz.tcheeric.bottin.persistence.entity.SettingsEntity;
 import xyz.tcheeric.bottin.persistence.repository.SettingsRepository;
@@ -38,11 +42,14 @@ class SettingsServiceTest {
     @Mock
     private SettingsRepository settingsRepository;
 
+    @Mock
+    private ApplicationEventPublisher events;
+
     private SettingsService settingsService;
 
     @BeforeEach
     void setUp() {
-        settingsService = new SettingsService(settingsRepository, new ObjectMapper());
+        settingsService = new SettingsService(settingsRepository, new ObjectMapper(), events);
     }
 
     /**
@@ -218,6 +225,82 @@ class SettingsServiceTest {
 
         // Then: the persisted entity is the singleton
         assertThat(savedEntity().getId()).isEqualTo(SettingsEntity.SINGLETON_ID);
+    }
+
+    // #29: a valid set is stored with its markers, the version moves by one, and the hint rewrite is triggered.
+    @Test
+    void shouldStoreRelaySetWithMarkersAndBumpVersion() {
+        givenStoredSettings();
+
+        SettingsData saved = settingsService.updateDefaultRelaySet(List.of(
+                new DefaultRelay("wss://r1.example/", RelayMarker.BOTH),
+                new DefaultRelay(" wss://r2.example ", RelayMarker.READ)), 0);
+
+        assertThat(saved.getDefaultRelaysVersion()).isEqualTo(1);
+        assertThat(saved.defaultRelaySet()).containsExactly(
+                new DefaultRelay("wss://r1.example", RelayMarker.BOTH),
+                new DefaultRelay("wss://r2.example", RelayMarker.READ));
+        assertThat(savedEntity().getDefaultRelaysJson()).isEqualTo("[\"wss://r1.example\",\"wss://r2.example\"]");
+        verify(events).publishEvent(new DefaultRelaysChanged(List.of("wss://r1.example", "wss://r2.example"), 1));
+    }
+
+    // #29: a save made against a stale version is refused, so one staff member cannot silently undo another.
+    @Test
+    void shouldRefuseRelaySetSavedAgainstStaleVersion() {
+        when(settingsRepository.findById(SettingsEntity.SINGLETON_ID)).thenReturn(Optional.of(storedSettings(EMPTY_JSON_ARRAY, EMPTY_JSON_ARRAY)));
+
+        assertThatThrownBy(() -> settingsService.updateDefaultRelaySet(
+                List.of(new DefaultRelay("wss://r1.example", RelayMarker.BOTH)), 5))
+                .isInstanceOf(RelaySetVersionConflictException.class);
+        verify(settingsRepository, never()).save(any());
+    }
+
+    // #29: each rule the published set must keep is enforced before anything is read or written.
+    @Test
+    void shouldRejectRelaySetBreakingARule() {
+        DefaultRelay w = new DefaultRelay("wss://w.example", RelayMarker.WRITE);
+        assertThatThrownBy(() -> SettingsService.validateRelaySet(List.of(new DefaultRelay("ws://plain.example", RelayMarker.BOTH))))
+                .hasMessageContaining("wss://");
+        assertThatThrownBy(() -> SettingsService.validateRelaySet(List.of(w, new DefaultRelay("wss://W.example/", RelayMarker.READ))))
+                .hasMessageContaining("twice");
+        assertThatThrownBy(() -> SettingsService.validateRelaySet(List.of(new DefaultRelay("wss://r.example", RelayMarker.READ))))
+                .hasMessageContaining("write relay");
+        assertThatThrownBy(() -> SettingsService.validateRelaySet(java.util.stream.IntStream.range(0, 9)
+                .mapToObj(i -> new DefaultRelay("wss://r" + i + ".example", RelayMarker.BOTH)).toList()))
+                .hasMessageContaining("at most 8");
+        assertThatThrownBy(() -> SettingsService.validateRelaySet(List.of())).hasMessageContaining("at least one relay");
+        assertThatThrownBy(() -> SettingsService.validateRelaySet(List.of(new DefaultRelay("wss://", RelayMarker.BOTH))))
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(settingsRepository, never()).save(any());
+    }
+
+    // #29: the admin form changing the URL list bumps the version and drops markers of removed URLs.
+    @Test
+    void shouldBumpVersionWhenAdminFormChangesRelays() {
+        SettingsEntity stored = storedSettings("[\"wss://a.example\",\"wss://b.example\"]", EMPTY_JSON_ARRAY);
+        stored.setDefaultRelayMarkersJson("{\"wss://a.example\":\"READ\",\"wss://b.example\":\"WRITE\"}");
+        stored.setDefaultRelaysVersion(4);
+        when(settingsRepository.findById(SettingsEntity.SINGLETON_ID)).thenReturn(Optional.of(stored));
+        when(settingsRepository.save(any(SettingsEntity.class))).thenAnswer(call -> call.getArgument(0));
+
+        SettingsData saved = settingsService.update(settingsWithDefaultRelays(List.of("wss://a.example", "wss://c.example")));
+
+        assertThat(saved.getDefaultRelaysVersion()).isEqualTo(5);
+        assertThat(saved.defaultRelaySet()).containsExactly(
+                new DefaultRelay("wss://a.example", RelayMarker.READ),
+                new DefaultRelay("wss://c.example", RelayMarker.BOTH));
+    }
+
+    // #29: saving the form without touching the relays leaves the version alone, so wallets do not republish.
+    @Test
+    void shouldKeepVersionWhenAdminFormLeavesRelaysAlone() {
+        SettingsEntity stored = storedSettings("[\"wss://a.example\"]", EMPTY_JSON_ARRAY);
+        stored.setDefaultRelaysVersion(4);
+        when(settingsRepository.findById(SettingsEntity.SINGLETON_ID)).thenReturn(Optional.of(stored));
+        when(settingsRepository.save(any(SettingsEntity.class))).thenAnswer(call -> call.getArgument(0));
+
+        assertThat(settingsService.update(settingsWithDefaultRelays(List.of("wss://a.example"))).getDefaultRelaysVersion()).isEqualTo(4);
+        verify(events, never()).publishEvent(any());
     }
 
     private void givenStoredSettings() {

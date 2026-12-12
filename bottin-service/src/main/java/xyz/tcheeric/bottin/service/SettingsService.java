@@ -5,15 +5,25 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import xyz.tcheeric.bottin.core.exception.RelaySetVersionConflictException;
 import xyz.tcheeric.bottin.core.exception.SettingsNotFoundException;
+import xyz.tcheeric.bottin.core.model.DefaultRelay;
+import xyz.tcheeric.bottin.core.model.RelayMarker;
 import xyz.tcheeric.bottin.core.model.SettingsData;
 import xyz.tcheeric.bottin.persistence.entity.SettingsEntity;
 import xyz.tcheeric.bottin.persistence.repository.SettingsRepository;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -36,8 +46,15 @@ public class SettingsService {
      */
     private static final Pattern RELAY_URL = Pattern.compile("wss?://\\S+");
 
+    /** NIP-65 advises keeping the list small; more relays only slow every publish. */
+    static final int MAX_RELAY_SET_SIZE = 8;
+
+    private static final Pattern SECURE_RELAY_URL = Pattern.compile("wss://[^\\s/?#]+(/\\S*)?");
+    private static final String EMPTY_MARKERS_JSON = "{}";
+
     private final SettingsRepository settingsRepository;
     private final ObjectMapper objectMapper;
+    private final ApplicationEventPublisher events;
 
     /**
      * Retrieves the deployment settings.
@@ -60,8 +77,16 @@ public class SettingsService {
         List<String> discoveryRelays = normalizeRelays(settings.getDiscoveryRelays());
 
         SettingsEntity entity = loadSettings();
+        List<String> previous = deserializeRelays(entity.getDefaultRelaysJson());
         entity.setBlossomUrl(trimToNull(settings.getBlossomUrl()));
-        entity.setDefaultRelaysJson(serializeRelays(systemRelays));
+        if (!previous.equals(systemRelays)) {
+            // The admin form edits URLs only, so a kept URL keeps its marker and a new one is read and write.
+            Map<String, RelayMarker> markers = new LinkedHashMap<>(deserializeMarkers(entity.getDefaultRelayMarkersJson()));
+            markers.keySet().retainAll(systemRelays);
+            entity.setDefaultRelaysJson(serializeRelays(systemRelays));
+            entity.setDefaultRelayMarkersJson(serializeMarkers(markers));
+            entity.setDefaultRelaysVersion(entity.getDefaultRelaysVersion() + 1);
+        }
         entity.setDiscoveryRelaysJson(serializeRelays(discoveryRelays));
         entity.setRateLimitPerMinute(settings.getRateLimitPerMinute());
 
@@ -71,7 +96,76 @@ public class SettingsService {
                 entity.getBlossomUrl() != null, systemRelays.size(), discoveryRelays.size(),
                 entity.getRateLimitPerMinute());
 
+        if (!previous.equals(systemRelays)) {
+            events.publishEvent(new DefaultRelaysChanged(systemRelays, entity.getDefaultRelaysVersion()));
+        }
         return toSettingsData(entity);
+    }
+
+    /**
+     * Replaces the NIP-65 relay set the support console manages
+     * (imani-support-agent#29), refusing the save if the set changed since the
+     * caller read it.
+     *
+     * <p>The rules are stricter than the admin form's because this set is
+     * published as every user's kind 10002: {@code wss://} only, no
+     * duplicates, at least one write relay, and at most
+     * {@value #MAX_RELAY_SET_SIZE} relays.
+     *
+     * @param expectedVersion the version the caller read
+     * @throws IllegalArgumentException naming the first rule the set breaks
+     * @throws RelaySetVersionConflictException when the stored version moved
+     */
+    @Transactional
+    public SettingsData updateDefaultRelaySet(List<DefaultRelay> relays, long expectedVersion) {
+        List<DefaultRelay> set = validateRelaySet(relays);
+        SettingsEntity entity = loadSettings();
+        if (entity.getDefaultRelaysVersion() != expectedVersion) {
+            throw new RelaySetVersionConflictException(expectedVersion, entity.getDefaultRelaysVersion());
+        }
+        List<String> urls = set.stream().map(DefaultRelay::url).toList();
+        Map<String, RelayMarker> markers = new LinkedHashMap<>();
+        set.forEach(r -> markers.put(r.url(), r.marker()));
+        entity.setDefaultRelaysJson(serializeRelays(urls));
+        entity.setDefaultRelayMarkersJson(serializeMarkers(markers));
+        entity.setDefaultRelaysVersion(expectedVersion + 1);
+        entity = settingsRepository.save(entity);
+
+        log.info("default_relay_set_updated version={} relays={} write_relays={}", entity.getDefaultRelaysVersion(),
+                urls.size(), set.stream().filter(r -> r.marker().writes()).count());
+        events.publishEvent(new DefaultRelaysChanged(urls, entity.getDefaultRelaysVersion()));
+        return toSettingsData(entity);
+    }
+
+    static List<DefaultRelay> validateRelaySet(List<DefaultRelay> relays) {
+        if (relays == null || relays.isEmpty()) {
+            throw new IllegalArgumentException("The relay set needs at least one relay");
+        }
+        if (relays.size() > MAX_RELAY_SET_SIZE) {
+            throw new IllegalArgumentException("The relay set holds at most " + MAX_RELAY_SET_SIZE + " relays");
+        }
+        Set<String> seen = new HashSet<>();
+        List<DefaultRelay> out = new ArrayList<>();
+        for (DefaultRelay relay : relays) {
+            if (relay == null || relay.url() == null || relay.marker() == null) {
+                throw new IllegalArgumentException("Every relay needs a URL and a marker");
+            }
+            String url = relay.url().trim();
+            while (url.endsWith("/")) {
+                url = url.substring(0, url.length() - 1);
+            }
+            if (!SECURE_RELAY_URL.matcher(url).matches()) {
+                throw new IllegalArgumentException("Relay URL must start with wss://: " + url);
+            }
+            if (!seen.add(url.toLowerCase(Locale.ROOT))) {
+                throw new IllegalArgumentException("Relay listed twice: " + url);
+            }
+            out.add(new DefaultRelay(url, relay.marker()));
+        }
+        if (out.stream().noneMatch(r -> r.marker().writes())) {
+            throw new IllegalArgumentException("The relay set needs at least one write relay");
+        }
+        return List.copyOf(out);
     }
 
     private SettingsEntity loadSettings() {
@@ -83,6 +177,8 @@ public class SettingsService {
         return SettingsData.builder()
                 .blossomUrl(entity.getBlossomUrl())
                 .defaultRelays(deserializeRelays(entity.getDefaultRelaysJson()))
+                .defaultRelayMarkers(deserializeMarkers(entity.getDefaultRelayMarkersJson()))
+                .defaultRelaysVersion(entity.getDefaultRelaysVersion())
                 .discoveryRelays(deserializeRelays(entity.getDiscoveryRelaysJson()))
                 .rateLimitPerMinute(entity.getRateLimitPerMinute())
                 .updatedAt(entity.getUpdatedAt())
@@ -136,6 +232,26 @@ public class SettingsService {
         } catch (JsonProcessingException e) {
             log.warn("settings_relay_parse_failed relays_json={} error={}", relaysJson, e.getMessage());
             return List.of();
+        }
+    }
+
+    private String serializeMarkers(Map<String, RelayMarker> markers) {
+        try {
+            return objectMapper.writeValueAsString(markers);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Relay markers could not be serialised: " + e.getMessage(), e);
+        }
+    }
+
+    private Map<String, RelayMarker> deserializeMarkers(String json) {
+        if (json == null || json.isBlank() || EMPTY_MARKERS_JSON.equals(json)) {
+            return Map.of();
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<LinkedHashMap<String, RelayMarker>>() {});
+        } catch (JsonProcessingException e) {
+            log.warn("settings_relay_markers_parse_failed error={}", e.getMessage());
+            return Map.of();
         }
     }
 

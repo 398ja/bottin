@@ -38,6 +38,7 @@ public class Nip05RecordService {
     private final DomainRepository domainRepository;
     private final ObjectMapper objectMapper;
     private final Nip05RecordProperties recordProperties;
+    private final SettingsService settingsService;
 
     /**
      * Retrieves all records with pagination.
@@ -226,22 +227,36 @@ public class Nip05RecordService {
     }
 
     /**
-     * Merges the app's configured default relays (union, de-duplicated,
-     * app-relays-first) with any caller-supplied relays. Guarantees every
-     * created record advertises the deployment's own relay while preserving
-     * whatever the caller sent. Configured defaults are empty by default, so
-     * with no configuration this is a no-op passthrough of {@code callerRelays}.
+     * The relay hint a new record advertises.
+     *
+     * <p>Once the support console manages a relay set (imani-support-agent#29)
+     * the hint is exactly that set: the caller's relays are dropped, because a
+     * client sending another environment's relay is how records came to
+     * advertise relays this deployment does not run. Before any set exists the
+     * bootstrap {@code bottin.record.default-relays} are merged with the
+     * caller's, app relays first. Blank entries are dropped either way, since
+     * an empty bootstrap variable binds as {@code [""]} (bottin#61).
      */
     List<String> mergeWithDefaults(List<String> callerRelays) {
+        List<String> set = settingsService.find().getDefaultRelays();
+        if (!set.isEmpty()) {
+            return List.copyOf(set);
+        }
         java.util.LinkedHashSet<String> merged = new java.util.LinkedHashSet<>();
-        List<String> defaults = recordProperties.getDefaultRelays();
-        if (defaults != null) {
-            merged.addAll(defaults);
-        }
-        if (callerRelays != null) {
-            merged.addAll(callerRelays);
-        }
+        addNonBlank(merged, recordProperties.getDefaultRelays());
+        addNonBlank(merged, callerRelays);
         return new java.util.ArrayList<>(merged);
+    }
+
+    private static void addNonBlank(java.util.Set<String> into, List<String> relays) {
+        if (relays == null) {
+            return;
+        }
+        for (String relay : relays) {
+            if (relay != null && !relay.isBlank()) {
+                into.add(relay.trim());
+            }
+        }
     }
 
     private String serializeRelays(List<String> relays) {

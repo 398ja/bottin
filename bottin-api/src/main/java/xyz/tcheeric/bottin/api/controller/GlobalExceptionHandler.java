@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
+import xyz.tcheeric.bottin.core.exception.RelaySetVersionConflictException;
 import xyz.tcheeric.bottin.core.exception.BottinException;
 import xyz.tcheeric.bottin.core.exception.DomainNotFoundException;
 import xyz.tcheeric.bottin.core.exception.DomainNotVerifiedException;
@@ -194,6 +195,21 @@ public class GlobalExceptionHandler {
             Nip05RecordExistsException ex, HttpServletRequest request) {
 
         log.warn("nip05_record_exists path={} message={}", request.getRequestURI(), ex.getMessage());
+
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(ErrorResponse.withSuggestion(
+                        ex.getErrorCode(),
+                        ex.getMessage(),
+                        ex.getSuggestion(),
+                        request.getRequestURI()
+                ));
+    }
+
+    @ExceptionHandler(RelaySetVersionConflictException.class)
+    public ResponseEntity<ErrorResponse> handleRelaySetConflict(
+            RelaySetVersionConflictException ex, HttpServletRequest request) {
+
+        log.warn("relay_set_version_conflict path={} message={}", request.getRequestURI(), ex.getMessage());
 
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(ErrorResponse.withSuggestion(

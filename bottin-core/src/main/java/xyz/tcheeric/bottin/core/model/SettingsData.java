@@ -5,6 +5,7 @@ import lombok.Value;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Immutable value object holding the deployment configuration an administrator
@@ -37,6 +38,19 @@ public class SettingsData {
     List<String> defaultRelays = List.of();
 
     /**
+     * NIP-65 markers for {@link #defaultRelays}, keyed by URL. A URL with no
+     * entry is {@link RelayMarker#BOTH}.
+     */
+    @Builder.Default
+    Map<String, RelayMarker> defaultRelayMarkers = Map.of();
+
+    /**
+     * Version of the default relay set, incremented on every change to it, so
+     * a wallet knows when to republish its kind 10002 (imani-support-agent#29).
+     */
+    long defaultRelaysVersion;
+
+    /**
      * Relays searched for the already-published profile of a key imported from
      * elsewhere.
      */
@@ -47,6 +61,15 @@ public class SettingsData {
      * Requests per minute allowed per client on rate-limited public endpoints.
      */
     int rateLimitPerMinute;
+
+    /**
+     * The default relays with their markers, in stored order.
+     */
+    public List<DefaultRelay> defaultRelaySet() {
+        return defaultRelays.stream()
+                .map(url -> new DefaultRelay(url, defaultRelayMarkers.getOrDefault(url, RelayMarker.BOTH)))
+                .toList();
+    }
 
     /**
      * When an administrator last saved these settings.

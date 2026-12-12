@@ -11,10 +11,21 @@ import xyz.tcheeric.bottin.api.config.SecurityConfig;
 import xyz.tcheeric.bottin.core.model.SettingsData;
 import xyz.tcheeric.bottin.service.SettingsService;
 
+import org.springframework.http.MediaType;
+import xyz.tcheeric.bottin.core.exception.RelaySetVersionConflictException;
+import xyz.tcheeric.bottin.core.model.DefaultRelay;
+import xyz.tcheeric.bottin.core.model.RelayMarker;
+
 import java.time.Instant;
 import java.util.List;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -113,6 +124,53 @@ class SettingsControllerTest {
         // Act & Assert
         mockMvc.perform(get("/api/v1/settings"))
                 .andExpect(status().isUnauthorized());
+    }
+
+    // #29: the console's credential replaces the set and gets back the set with markers and the new version.
+    @Test
+    @WithMockUser(roles = "RELAY_SET")
+    void shouldReplaceRelaySetForTheConsoleRole() throws Exception {
+        List<DefaultRelay> set = List.of(new DefaultRelay("wss://r1.example", RelayMarker.BOTH));
+        when(settingsService.updateDefaultRelaySet(eq(set), eq(3L))).thenReturn(SettingsData.builder()
+                .defaultRelays(List.of("wss://r1.example")).defaultRelaysVersion(4).build());
+
+        mockMvc.perform(put("/api/v1/settings/default-relays").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"relays\":[{\"url\":\"wss://r1.example\",\"marker\":\"BOTH\"}],\"expectedVersion\":3}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.defaultRelaysVersion").value(4))
+                .andExpect(jsonPath("$.defaultRelaySet[0].url").value("wss://r1.example"))
+                .andExpect(jsonPath("$.defaultRelaySet[0].marker").value("BOTH"));
+    }
+
+    // #29: the plain API credential (the client UI's) cannot change what every wallet publishes.
+    @Test
+    @WithMockUser(roles = "API")
+    void shouldForbidRelaySetWriteForTheApiRole() throws Exception {
+        mockMvc.perform(put("/api/v1/settings/default-relays").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"relays\":[],\"expectedVersion\":0}"))
+                .andExpect(status().isForbidden());
+        verify(settingsService, never()).updateDefaultRelaySet(any(), anyLong());
+    }
+
+    // #29: a stale version is a 409, so the console can tell the staff member to reload.
+    @Test
+    @WithMockUser(roles = "RELAY_SET")
+    void shouldAnswerConflictForStaleVersion() throws Exception {
+        when(settingsService.updateDefaultRelaySet(any(), anyLong())).thenThrow(new RelaySetVersionConflictException(1, 2));
+
+        mockMvc.perform(put("/api/v1/settings/default-relays").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"relays\":[{\"url\":\"wss://r1.example\",\"marker\":\"BOTH\"}],\"expectedVersion\":1}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("RELAY_SET_VERSION_CONFLICT"));
+    }
+
+    // #29: a save without the version it replaces is refused rather than treated as version 0.
+    @Test
+    @WithMockUser(roles = "RELAY_SET")
+    void shouldRejectSaveWithoutExpectedVersion() throws Exception {
+        mockMvc.perform(put("/api/v1/settings/default-relays").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"relays\":[]}"))
+                .andExpect(status().isBadRequest());
     }
 
     private SettingsData configuredSettings() {
