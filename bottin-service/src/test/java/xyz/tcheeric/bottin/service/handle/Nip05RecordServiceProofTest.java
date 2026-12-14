@@ -58,6 +58,7 @@ class Nip05RecordServiceProofTest {
     @Mock private DomainRepository domainRepository;
     @Mock private Nip05RecordHistoryRepository historyRepository;
     @Mock private RetiredHandleRepository retiredHandleRepository;
+    @Mock private xyz.tcheeric.bottin.service.SettingsService settingsService;
 
     private final HandleProofProperties proofProperties = new HandleProofProperties();
     private Nip05RecordService service;
@@ -68,8 +69,7 @@ class Nip05RecordServiceProofTest {
     @BeforeEach
     void setUp() throws Exception {
         service = new Nip05RecordService(recordRepository, domainRepository, new ObjectMapper(),
-                new Nip05RecordProperties(), historyRepository, retiredHandleRepository, proofProperties,
-                new HandoverProperties());
+                new Nip05RecordProperties(), settingsService, historyRepository, retiredHandleRepository, proofProperties);
         Method setClock = Nip05RecordService.class.getDeclaredMethod("setClock", Clock.class);
         setClock.setAccessible(true);
         setClock.invoke(service, Clock.fixed(NOW, ZoneOffset.UTC));
@@ -82,6 +82,7 @@ class Nip05RecordServiceProofTest {
             }
             return e;
         });
+        when(settingsService.find()).thenReturn(xyz.tcheeric.bottin.core.model.SettingsData.builder().build());
         proofProperties.setSignatureMode(HandleSignatureMode.ENFORCE);
     }
 
@@ -316,5 +317,146 @@ class Nip05RecordServiceProofTest {
         assertThatThrownBy(() -> service.create("alice", "example.com", mallory.pubkey, List.of(),
                 mallory.claim(HANDLE, T, null))).isInstanceOf(Nip05RecordExistsException.class);
         assertThat(existing.getClaimEvent()).isNull();
+    }
+
+    // ---- imani-wallet#815: ENFORCE_NEW migration mode, no recovery key, unique d tags ----
+
+    @Test
+    void enforceNewRefusesAnUnsignedNewHandleAsTakenWithNoSave() {
+        proofProperties.setSignatureMode(HandleSignatureMode.ENFORCE_NEW);
+
+        assertThatThrownBy(() -> service.create("alice", "example.com", alice.pubkey, List.of()))
+                .isInstanceOf(Nip05RecordExistsException.class)
+                .hasMessage(new Nip05RecordExistsException(HANDLE).getMessage());
+        verify(recordRepository, never()).save(any());
+        verify(historyRepository, never()).saveAll(any());
+        assertThat(service.getProofRefusalsLogged()).isZero();
+    }
+
+    @Test
+    void enforceNewRefusesANewHandleWhoseClaimAnotherKeySigned() {
+        proofProperties.setSignatureMode(HandleSignatureMode.ENFORCE_NEW);
+
+        assertThatThrownBy(() -> service.create("alice", "example.com", alice.pubkey, List.of(),
+                mallory.claim(HANDLE, T, null)))
+                .isInstanceOf(Nip05RecordExistsException.class);
+        verify(recordRepository, never()).save(any());
+    }
+
+    @Test
+    void enforceNewAcceptsANewHandleWithAValidClaimAndStoresIt() {
+        proofProperties.setSignatureMode(HandleSignatureMode.ENFORCE_NEW);
+        JsonNode claim = alice.claim(HANDLE, T, null);
+
+        service.create("alice", "example.com", alice.pubkey, List.of(), claim);
+
+        ArgumentCaptor<Nip05RecordEntity> saved = ArgumentCaptor.forClass(Nip05RecordEntity.class);
+        verify(recordRepository).save(saved.capture());
+        assertThat(saved.getValue().getPubkey()).isEqualTo(alice.pubkey);
+        assertThat(saved.getValue().getClaimEvent()).contains(claim.get("id").asText());
+    }
+
+    @Test
+    void enforceNewLetsAnUnclaimedGrandfatheredHandleBeRepointedButCountsIt() {
+        proofProperties.setSignatureMode(HandleSignatureMode.ENFORCE_NEW);
+        Nip05RecordEntity entity = stored(alice.pubkey, null);
+
+        service.update(7L, mallory.pubkey, null, null);
+
+        assertThat(entity.getPubkey()).isEqualTo(mallory.pubkey);
+        assertThat(service.getProofRefusalsLogged()).isEqualTo(1);
+    }
+
+    @Test
+    void enforceNewRefusesRepointOfAClaimedHandleWithoutHandoverAndLeavesTheKey() {
+        proofProperties.setSignatureMode(HandleSignatureMode.ENFORCE_NEW);
+        Nip05RecordEntity entity = stored(alice.pubkey, alice.claim(HANDLE, T, null));
+
+        assertThatThrownBy(() -> service.update(7L, mallory.pubkey, null, null))
+                .isInstanceOf(Nip05RecordNotFoundException.class)
+                .hasMessage(new Nip05RecordNotFoundException(7L).getMessage());
+        assertThat(entity.getPubkey()).isEqualTo(alice.pubkey);
+        verify(recordRepository, never()).save(any());
+    }
+
+    @Test
+    void enforceNewRefusesDeleteOfAClaimedHandleWithoutRelease() {
+        proofProperties.setSignatureMode(HandleSignatureMode.ENFORCE_NEW);
+        stored(alice.pubkey, alice.claim(HANDLE, T, null));
+
+        assertThatThrownBy(() -> service.delete(7L))
+                .isInstanceOf(Nip05RecordNotFoundException.class);
+        verify(recordRepository, never()).delete(any());
+        verify(retiredHandleRepository, never()).save(any());
+    }
+
+    @Test
+    void enforceNewProtectsAHandleAsSoonAsItsClaimIsBackfilled() {
+        proofProperties.setSignatureMode(HandleSignatureMode.ENFORCE_NEW);
+        Nip05RecordEntity entity = stored(alice.pubkey, null);
+        service.update(7L, null, null, null, alice.claim(HANDLE, T, null), null);
+
+        assertThatThrownBy(() -> service.update(7L, mallory.pubkey, null, null))
+                .isInstanceOf(Nip05RecordNotFoundException.class);
+        assertThat(entity.getPubkey()).isEqualTo(alice.pubkey);
+    }
+
+    @Test
+    void enforceRefusesRepointOfAnUnclaimedHandleAfterTheCutoff() {
+        proofProperties.setSignatureMode(HandleSignatureMode.ENFORCE);
+        Nip05RecordEntity entity = stored(alice.pubkey, null);
+
+        assertThatThrownBy(() -> service.update(7L, mallory.pubkey, null, null))
+                .isInstanceOf(Nip05RecordNotFoundException.class);
+        assertThat(entity.getPubkey()).isEqualTo(alice.pubkey);
+    }
+
+    @Test
+    void refusesAClaimThatNamesARecoveryKey() {
+        JsonNode claim = alice.claim(HANDLE, T, TestKeys.random().pubkey);
+
+        assertThatThrownBy(() -> service.create("alice", "example.com", alice.pubkey, List.of(), claim))
+                .isInstanceOf(Nip05RecordExistsException.class);
+        verify(recordRepository, never()).save(any());
+    }
+
+    @Test
+    void refusesAHandoverWithTheOldSharedDTag() {
+        Nip05RecordEntity entity = stored(alice.pubkey, alice.claim(HANDLE, T, null));
+        TestKeys next = TestKeys.random();
+
+        assertThatThrownBy(() -> service.update(7L, next.pubkey, null, null, null,
+                List.of(alice.legacySharedDHandover(HANDLE, next.pubkey, T))))
+                .isInstanceOf(Nip05RecordNotFoundException.class);
+        assertThat(entity.getPubkey()).isEqualTo(alice.pubkey);
+    }
+
+    @Test
+    void refusesAReleaseSignedForAnotherHandle() {
+        stored(alice.pubkey, alice.claim(HANDLE, T, null));
+
+        assertThatThrownBy(() -> service.delete(7L, alice.release("bob@example.com", T)))
+                .isInstanceOf(Nip05RecordNotFoundException.class);
+        verify(recordRepository, never()).delete(any());
+    }
+
+    @Test
+    void refusesAStaleReleaseReplayed() {
+        stored(alice.pubkey, alice.claim(HANDLE, T, null));
+
+        assertThatThrownBy(() -> service.delete(7L, alice.release(HANDLE, T - 11 * 60)))
+                .isInstanceOf(Nip05RecordNotFoundException.class);
+        verify(recordRepository, never()).delete(any());
+    }
+
+    @Test
+    void refusesAClaimWithATamperedSignature() {
+        ObjectNode claim = (ObjectNode) alice.claim(HANDLE, T, null);
+        String sig = claim.get("sig").asText();
+        claim.put("sig", (sig.charAt(0) == '0' ? "1" : "0") + sig.substring(1));
+
+        assertThatThrownBy(() -> service.create("alice", "example.com", alice.pubkey, List.of(), claim))
+                .isInstanceOf(Nip05RecordExistsException.class);
+        verify(recordRepository, never()).save(any());
     }
 }

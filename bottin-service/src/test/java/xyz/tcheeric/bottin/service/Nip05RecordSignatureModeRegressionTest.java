@@ -64,7 +64,12 @@ class Nip05RecordSignatureModeRegressionTest {
                 .withPropertyValues(properties)
                 .withBean(ObjectMapper.class, ObjectMapper::new)
                 .withBean(Nip05RecordRepository.class, () -> records)
-                .withBean(DomainRepository.class, () -> domains);
+                .withBean(DomainRepository.class, () -> domains)
+                .withBean(SettingsService.class, () -> {
+                    SettingsService settings = mock(SettingsService.class);
+                    when(settings.find()).thenReturn(xyz.tcheeric.bottin.core.model.SettingsData.builder().build());
+                    return settings;
+                });
         // Repositories item 16 adds, mocked when present so this class also runs on origin/main.
         for (String name : List.of("Nip05RecordHistoryRepository", "RetiredHandleRepository")) {
             try {

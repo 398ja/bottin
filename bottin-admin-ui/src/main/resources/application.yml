@@ -100,8 +100,6 @@ bottin:
   # repoint or delete one without the key's signature.
   records:
     signature-mode: ${BOTTIN_RECORDS_SIGNATURE_MODE:off}
-  handover:
-    recovery-hold: ${BOTTIN_HANDOVER_RECOVERY_HOLD:72h}
 
   admin:
     # The public key of the administrator, as npub or hex. Not a secret — a

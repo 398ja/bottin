@@ -53,17 +53,18 @@ public final class TestKeys {
     }
 
     public JsonNode handover(String handle, String to, long createdAt) {
+        return sign(HandleProofVerifier.KIND, HandleProofVerifier.HANDOVER_PREFIX + handle + ":" + to,
+                "{\"to\":\"" + to + "\",\"at\":" + createdAt + "}", createdAt);
+    }
+
+    /** A handover in the deferred draft's shape: one shared d per handle (replaceable on relays). */
+    public JsonNode legacySharedDHandover(String handle, String to, long createdAt) {
         return sign(HandleProofVerifier.KIND, HandleProofVerifier.HANDOVER_PREFIX + handle,
                 "{\"to\":\"" + to + "\",\"at\":" + createdAt + "}", createdAt);
     }
 
-    public JsonNode cancel(String handle, String handoverId, long createdAt) {
-        return sign(HandleProofVerifier.KIND, HandleProofVerifier.HANDOVER_PREFIX + handle,
-                "{\"cancel\":true,\"handover\":\"" + handoverId + "\"}", createdAt);
-    }
-
     public JsonNode release(String handle, long createdAt) {
-        return sign(HandleProofVerifier.KIND, HandleProofVerifier.RELEASE_PREFIX + handle,
+        return sign(HandleProofVerifier.KIND, HandleProofVerifier.RELEASE_PREFIX + handle + ":" + pubkey,
                 "{\"release\":true}", createdAt);
     }
 }

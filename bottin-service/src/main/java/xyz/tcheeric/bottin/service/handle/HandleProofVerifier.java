@@ -14,21 +14,23 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Checks the signed records that bind a handle to a key (Custody Phase 3, item 16, K2).
+ * Checks the signed records that bind a handle to a key (Custody Phase 3, item 16, K2,
+ * imani-wallet#815).
  *
- * <p>Wire format, all kind 30078:
+ * <p>Wire format, all kind 30078, each with its own {@code d} so relays keep every event (an
+ * addressable event replaces an earlier one with the same pubkey, kind and {@code d}):
  * <ul>
- *   <li><b>claim</b>: {@code d = imani:handle:<name>@<domain>}, content
- *       {@code {"nip05", "since", "recovery"?}}, signed by the key the handle points at.</li>
- *   <li><b>handover</b>: {@code d = imani:handle-handover:<handle>}, content
- *       {@code {"to", "at", "recovery"?}}, signed by the current key, or by the current key's
- *       recovery key (a recovery handover, which waits out {@code bottin.handover.recovery-hold}).
- *       {@code recovery} names the new key's recovery key.</li>
- *   <li><b>cancel</b>: same {@code d}, content {@code {"cancel": true, "handover": <event id>}},
- *       signed by the current key, voids a pending recovery handover.</li>
- *   <li><b>release</b>: {@code d = imani:handle-release:<handle>}, content {@code {"release": true}},
- *       signed by the current key. Deletes and retires the handle.</li>
+ *   <li><b>claim</b>: {@code d = imani:handle:<name>@<domain>}, content {@code {"nip05", "since"}},
+ *       signed by the key the handle points at.</li>
+ *   <li><b>handover</b>: {@code d = imani:handle-handover:<handle>:<to>}, content {@code {"to", "at"}},
+ *       signed by the current key.</li>
+ *   <li><b>release</b>: {@code d = imani:handle-release:<handle>:<current key>}, content
+ *       {@code {"release": true}}, signed by the current key. Deletes and retires the handle.</li>
  * </ul>
+ *
+ * <p>There is no recovery key in v1 (design decision on imani-wallet#815): a key derived from the
+ * signing key is not independent of it. A claim or handover that names one is refused, so no
+ * client can come to rely on it. A lost key is handled by the operator taking the handle offline.
  *
  * <p>Every check answers a reason, or null when the proof holds. Pure: no I/O, clock passed in.
  */
@@ -38,26 +40,26 @@ public class HandleProofVerifier {
     public static final String CLAIM_PREFIX = "imani:handle:";
     public static final String HANDOVER_PREFIX = "imani:handle-handover:";
     public static final String RELEASE_PREFIX = "imani:handle-release:";
+    /** Longest handover chain accepted in one write. */
+    public static final int MAX_CHAIN = 16;
 
     private static final Pattern HEX64 = Pattern.compile("^[0-9a-f]{64}$");
     private static final X9ECParameters SECP256K1 = CustomNamedCurves.getByName("secp256k1");
 
     private final Duration maxSkew;
-    private final Duration recoveryHold;
 
-    public HandleProofVerifier(Duration maxSkew, Duration recoveryHold) {
+    public HandleProofVerifier(Duration maxSkew) {
         this.maxSkew = maxSkew;
-        this.recoveryHold = recoveryHold;
     }
 
     /** The outcome of a check: the parsed events that held, or the reason they did not. */
-    public record Verdict(String reason, List<SignedEvent> events, String recovery) {
+    public record Verdict(String reason, List<SignedEvent> events) {
         public boolean ok() {
             return reason == null;
         }
 
         static Verdict refuse(String reason) {
-            return new Verdict(reason, List.of(), null);
+            return new Verdict(reason, List.of());
         }
     }
 
@@ -83,29 +85,27 @@ public class HandleProofVerifier {
         if (content == null || !handle.equals(text(content, "nip05"))) {
             return Verdict.refuse("claim_wrong_handle");
         }
-        String recovery = text(content, "recovery");
-        if (recovery != null && !isPoint(recovery)) {
-            return Verdict.refuse("claim_bad_recovery");
+        if (content.has("recovery")) {
+            return Verdict.refuse("claim_recovery_unsupported");
         }
-        return new Verdict(null, List.of(event), recovery);
-    }
-
-    /** The recovery key a stored claim names, or null. The claim was verified when stored. */
-    public static String recoveryOf(SignedEvent claimOrHandover) {
-        JsonNode content = claimOrHandover.contentJson();
-        return content == null ? null : text(content, "recovery");
+        return new Verdict(null, List.of(event));
     }
 
     /**
-     * A chain of handovers from {@code fromKey} (whose recovery key is {@code fromRecovery}) to
-     * {@code toKey}. Cancels in the chain void the recovery handover they name.
+     * A chain of handovers from {@code fromKey} to {@code toKey}, each signed by the key that held
+     * the handle at that point.
      */
-    public Verdict checkHandovers(List<JsonNode> chain, String handle, String fromKey, String fromRecovery,
-                                  String toKey, Instant now) {
+    public Verdict checkHandovers(List<JsonNode> chain, String handle, String fromKey, String toKey, Instant now) {
         if (chain == null || chain.isEmpty()) {
             return Verdict.refuse("handover_missing");
         }
+        if (chain.size() > MAX_CHAIN) {
+            return Verdict.refuse("handover_too_long");
+        }
         List<SignedEvent> events = new ArrayList<>();
+        String current = fromKey;
+        Set<String> seen = new HashSet<>();
+        seen.add(fromKey);
         for (JsonNode node : chain) {
             SignedEvent event;
             try {
@@ -113,56 +113,35 @@ public class HandleProofVerifier {
             } catch (IllegalArgumentException e) {
                 return Verdict.refuse("handover_malformed");
             }
-            String reason = commonChecks(event, HANDOVER_PREFIX + handle, now, false);
-            if (reason != null) {
-                return Verdict.refuse("handover_" + reason);
-            }
-            if (event.contentJson() == null) {
+            JsonNode content = event.contentJson();
+            if (content == null) {
                 return Verdict.refuse("handover_malformed");
             }
-            events.add(event);
-        }
-
-        String current = fromKey;
-        String recovery = fromRecovery;
-        Set<String> cancelled = new HashSet<>();
-        for (int i = 0; i < events.size(); i++) {
-            SignedEvent event = events.get(i);
-            JsonNode content = event.contentJson();
-            if (content.path("cancel").asBoolean(false)) {
-                if (!event.pubkey().equals(current)) {
-                    return Verdict.refuse("cancel_wrong_key");
-                }
-                cancelled.add(text(content, "handover"));
-                continue;
+            if (content.has("recovery") || content.has("cancel")) {
+                return Verdict.refuse("handover_recovery_unsupported");
             }
             String to = text(content, "to");
             if (to == null || !isPoint(to)) {
                 return Verdict.refuse("handover_bad_to");
             }
-            String nextRecovery = text(content, "recovery");
-            if (nextRecovery != null && !isPoint(nextRecovery)) {
-                return Verdict.refuse("handover_bad_recovery");
+            String reason = commonChecks(event, HANDOVER_PREFIX + handle + ":" + to, now, false);
+            if (reason != null) {
+                return Verdict.refuse("handover_" + reason);
             }
-            if (event.pubkey().equals(current)) {
-                // An ordinary handover by the key that holds the handle.
-            } else if (recovery != null && event.pubkey().equals(recovery)) {
-                if (Instant.ofEpochSecond(event.createdAt()).plus(recoveryHold).isAfter(now)) {
-                    return Verdict.refuse("recovery_in_hold");
-                }
-                if (cancelled.contains(event.id()) || cancelledLater(events, i, current, event.id())) {
-                    return Verdict.refuse("recovery_cancelled");
-                }
-            } else {
+            if (!event.pubkey().equals(current)) {
                 return Verdict.refuse("handover_wrong_key");
             }
+            if (!seen.add(to)) {
+                // A chain that returns to an earlier key would let an old head be replayed.
+                return Verdict.refuse("handover_loop");
+            }
+            events.add(event);
             current = to;
-            recovery = nextRecovery;
         }
         if (!current.equals(toKey)) {
             return Verdict.refuse("handover_wrong_head");
         }
-        return new Verdict(null, List.copyOf(events), recovery);
+        return new Verdict(null, List.copyOf(events));
     }
 
     /** A release of {@code handle} signed by {@code currentKey}, dated within the skew. */
@@ -176,7 +155,7 @@ public class HandleProofVerifier {
         } catch (IllegalArgumentException e) {
             return Verdict.refuse("release_malformed");
         }
-        String reason = commonChecks(event, RELEASE_PREFIX + handle, now, true);
+        String reason = commonChecks(event, RELEASE_PREFIX + handle + ":" + currentKey, now, true);
         if (reason != null) {
             return Verdict.refuse("release_" + reason);
         }
@@ -187,21 +166,8 @@ public class HandleProofVerifier {
         if (content == null || !content.path("release").asBoolean(false)) {
             return Verdict.refuse("release_malformed");
         }
-        return new Verdict(null, List.of(event), null);
+        return new Verdict(null, List.of(event));
     }
-
-    private boolean cancelledLater(List<SignedEvent> events, int from, String currentKey, String id) {
-        for (int j = from + 1; j < events.size(); j++) {
-            SignedEvent later = events.get(j);
-            JsonNode content = later.contentJson();
-            if (later.pubkey().equals(currentKey) && content.path("cancel").asBoolean(false)
-                    && id.equals(text(content, "handover"))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private String commonChecks(SignedEvent event, String expectedD, Instant now, boolean fresh) {
         if (event.kind() != KIND) {
             return "wrong_kind";

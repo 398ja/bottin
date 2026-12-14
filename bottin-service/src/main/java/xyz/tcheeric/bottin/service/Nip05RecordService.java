@@ -29,7 +29,6 @@ import xyz.tcheeric.bottin.persistence.repository.RetiredHandleRepository;
 import xyz.tcheeric.bottin.service.handle.HandleProofProperties;
 import xyz.tcheeric.bottin.service.handle.HandleProofVerifier;
 import xyz.tcheeric.bottin.service.handle.HandleSignatureMode;
-import xyz.tcheeric.bottin.service.handle.HandoverProperties;
 import xyz.tcheeric.bottin.service.handle.SignedEvent;
 
 import java.time.Clock;
@@ -57,14 +56,13 @@ public class Nip05RecordService {
     private final Nip05RecordHistoryRepository historyRepository;
     private final RetiredHandleRepository retiredHandleRepository;
     private final HandleProofProperties proofProperties;
-    private final HandoverProperties handoverProperties;
 
     /** Writes LOG mode let through that ENFORCE would refuse (item 16 rollout signal). */
     private final AtomicLong proofRefusalsLogged = new AtomicLong();
 
     private Clock clock = Clock.systemUTC();
 
-    /** For tests: the clock claims, releases and recovery holds are judged against. */
+    /** For tests: the clock claims, and releases are judged against. */
     void setClock(Clock clock) {
         this.clock = clock;
     }
@@ -155,7 +153,7 @@ public class Nip05RecordService {
         HandleProofVerifier.Verdict verdict = verifier().checkClaim(handleClaim, handle, key, clock.instant());
         String refusal = retiredHandleRepository.existsById(handle) ? "retired_handle" : verdict.reason();
         if (refusal != null) {
-            gate("create", handle, refusal, () -> new Nip05RecordExistsException(handle));
+            gate("create", handle, refusal, true, false, () -> new Nip05RecordExistsException(handle));
         }
 
         String relaysJson = serializeRelays(mergeWithDefaults(relays));
@@ -207,9 +205,10 @@ public class Nip05RecordService {
         if (pubkey != null && !pubkey.equalsIgnoreCase(entity.getPubkey())) {
             String newKey = pubkey.toLowerCase();
             HandleProofVerifier.Verdict verdict = verifier().checkHandovers(handover, handle,
-                    entity.getPubkey(), currentRecovery(entity), newKey, now);
+                    entity.getPubkey(), newKey, now);
             if (!verdict.ok()) {
-                gate("repoint", handle, verdict.reason(), () -> new Nip05RecordNotFoundException(id));
+                gate("repoint", handle, verdict.reason(), false, entity.getClaimEvent() != null,
+                        () -> new Nip05RecordNotFoundException(id));
             } else {
                 appendHistory(id, handle, "handover", verdict.events());
             }
@@ -281,7 +280,8 @@ public class Nip05RecordService {
         HandleProofVerifier.Verdict verdict = verifier().checkRelease(release, nip05, entity.getPubkey(),
                 clock.instant());
         if (!verdict.ok()) {
-            gate("delete", nip05, verdict.reason(), () -> new Nip05RecordNotFoundException(id));
+            gate("delete", nip05, verdict.reason(), false, entity.getClaimEvent() != null,
+                    () -> new Nip05RecordNotFoundException(id));
         } else {
             appendHistory(id, nip05, "release", verdict.events());
             if (!retiredHandleRepository.existsById(nip05)) {
@@ -406,49 +406,25 @@ public class Nip05RecordService {
     }
 
     private HandleProofVerifier verifier() {
-        return new HandleProofVerifier(proofProperties.getClaimMaxSkew(), handoverProperties.getRecoveryHold());
+        return new HandleProofVerifier(proofProperties.getClaimMaxSkew());
     }
 
     /**
      * Applies the signature mode to a write whose proof did not hold: nothing under OFF, a log
      * line and a count under LOG, the refusal under ENFORCE.
      */
-    private void gate(String operation, String handle, String reason,
+    private void gate(String operation, String handle, String reason, boolean newHandle, boolean claimed,
                       java.util.function.Supplier<RuntimeException> refusal) {
         HandleSignatureMode mode = proofProperties.getSignatureMode();
-        if (mode == HandleSignatureMode.ENFORCE) {
-            log.warn("nip05_record_proof_refused op={} nip05={} reason={}", operation, handle, reason);
+        if (mode.refuses(newHandle, claimed)) {
+            log.warn("nip05_record_proof_refused op={} nip05={} reason={} mode={}", operation, handle, reason, mode);
             throw refusal.get();
         }
-        if (mode == HandleSignatureMode.LOG) {
+        if (mode != HandleSignatureMode.OFF) {
             proofRefusalsLogged.incrementAndGet();
-            log.warn("nip05_record_proof_would_refuse op={} nip05={} reason={}", operation, handle, reason);
+            log.warn("nip05_record_proof_would_refuse op={} nip05={} reason={} mode={}", operation, handle, reason,
+                    mode);
         }
-    }
-
-    /** The recovery key of the stored key: from the last handover that introduced it, else the claim. */
-    private String currentRecovery(Nip05RecordEntity entity) {
-        String recovery = null;
-        String current = null;
-        if (entity.getClaimEvent() != null) {
-            SignedEvent claim = parseStored(entity.getClaimEvent());
-            if (claim != null) {
-                current = claim.pubkey();
-                recovery = HandleProofVerifier.recoveryOf(claim);
-            }
-        }
-        for (Nip05RecordHistoryEntity row : historyRepository.findByRecordIdOrderByIdAsc(entity.getId())) {
-            if (!"handover".equals(row.getKind())) {
-                continue;
-            }
-            SignedEvent event = parseStored(row.getEventJson());
-            JsonNode content = event == null ? null : event.contentJson();
-            if (content != null && content.hasNonNull("to")) {
-                current = content.get("to").asText();
-                recovery = HandleProofVerifier.recoveryOf(event);
-            }
-        }
-        return entity.getPubkey().equals(current) ? recovery : null;
     }
 
     private SignedEvent parseStored(String json) {
