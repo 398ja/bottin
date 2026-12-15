@@ -23,7 +23,8 @@ class Nip05RecordServiceMergeTest {
         props.setDefaultRelays(bootstrap);
         SettingsService settings = mock(SettingsService.class);
         when(settings.find()).thenReturn(SettingsData.builder().defaultRelays(relaySet).build());
-        return new Nip05RecordService(null, null, new ObjectMapper(), props, settings);
+        return new Nip05RecordService(null, null, new ObjectMapper(), props, settings, null, null,
+                new xyz.tcheeric.bottin.service.handle.HandleProofProperties());
     }
 
     // With no relay set yet, an empty caller list gets the bootstrap relay.

@@ -61,6 +61,10 @@ public class Nip05RecordEntity {
     @Builder.Default
     private String relaysJson = "[]";
 
+    /** Signed genesis claim (NIP-01 JSON), null for a grandfathered handle (V6). */
+    @Column(name = "claim_event", columnDefinition = "TEXT")
+    private String claimEvent;
+
     @Column(name = "enabled", nullable = false)
     @Builder.Default
     private boolean enabled = true;
