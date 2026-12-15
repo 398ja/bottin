@@ -132,4 +132,16 @@ class Nip05RecordSignatureModeRegressionTest {
             assertThat(stored.getPubkey()).isEqualTo(OTHER);
         });
     }
+
+    // imani-wallet#815: the operator spelling BOTTIN_RECORDS_SIGNATURE_MODE=enforce_new binds, and a
+    // new unsigned handle is refused with no write.
+    @Test
+    void enforceNewAsOperatorsSpellItRefusesAnUnsignedNewHandle() {
+        runner("bottin.records.signature-mode=enforce_new").run(ctx -> {
+            Nip05RecordService service = ctx.getBean(Nip05RecordService.class);
+            assertThatThrownBy(() -> service.create("bob", "example.com", KEY, List.of()))
+                    .isInstanceOf(Nip05RecordExistsException.class);
+            verify(records, never()).save(any());
+        });
+    }
 }

@@ -95,7 +95,8 @@ nap:
 bottin:
   default-domain: ""
   # Custody Phase 3, item 16 (K2): record writes need a proof signed by the key.
-  # off (default) -> log -> enforce. The admin UI shares the record service, so it
+  # off (default) -> log -> enforce_new (new and claimed handles; imani-wallet#815) ->
+  # enforce (every handle, after the 2027-02-14 cutoff). The admin UI shares the record service, so it
   # follows the same mode: under enforce it can toggle a handle but not create,
   # repoint or delete one without the key's signature.
   records:
