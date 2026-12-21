@@ -1,2 +1,6 @@
 nap:
   enabled: false
+
+bottin:
+  client:
+    directory-password: test-only-not-a-secret
