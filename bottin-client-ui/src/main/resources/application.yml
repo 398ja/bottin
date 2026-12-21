@@ -87,4 +87,4 @@ bottin:
     # rather than in the browser.
     directory-url: ${BOTTIN_DIRECTORY_URL:http://localhost:8080}
     directory-username: ${BOTTIN_API_USER:api}
-    directory-password: ${BOTTIN_API_PASSWORD:changeme-api}
+    directory-password: ${BOTTIN_API_PASSWORD}

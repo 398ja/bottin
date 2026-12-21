@@ -1,0 +1,5 @@
+bottin:
+  client:
+    # Test-only credential. The main config has no default so a deploy without
+    # BOTTIN_API_PASSWORD fails at startup instead of using a known value.
+    directory-password: test-only-not-a-secret
